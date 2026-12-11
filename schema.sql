@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS virtual_env_files (
   key_id                VARCHAR(50)   NOT NULL,
   remark                VARCHAR(500)  DEFAULT NULL,
   uploaded_by           VARCHAR(100)  NOT NULL,
+  source                VARCHAR(10)   NOT NULL DEFAULT 'upload',
   created_date          TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_virtual_env_files_created (created_date),

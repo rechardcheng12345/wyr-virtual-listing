@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   encryptToText,
+  toText,
   parseText,
   verify,
   assertRecipient,
@@ -62,6 +63,10 @@ assert.deepEqual(
   zip,
   'body re-wrapped at a different width still decrypts'
 );
+
+assert.equal(toText(parseText(text)), text, 'toText reproduces the original block exactly');
+assert.equal(toText(parseText(wrapped)), text, 'toText strips surrounding text and restores the standard layout');
+assert.equal(toText(parseText(rewrapped)), text, 'toText restores line wrapping');
 
 const unicode = encryptToText({
   zipBuffer: zip,

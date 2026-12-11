@@ -11,18 +11,29 @@ import {
   fingerprint,
   formatFingerprint,
   sanitizeFileName,
+  isZip,
+  assertRecipientPublicKey,
+  encryptV2,
+  parseV2,
+  verifyV2,
+  assertRecipientV2,
+  decryptV2,
   VirtualEnvError,
 } from '../../../shared/virtualEnvFormat.js';
+import { hasParts, bytesToParts, partsTextToBytes, DEFAULT_PART_CHARS, VenvTextError } from '../../../shared/venvText.js';
 import { loadTrustedKeys } from './trustedKeys.js';
-import { CliError, readClipboard, writeClipboard, readStdin, promptHidden } from './terminal.js';
+import { CliError, readClipboard, writeClipboard, readStdin, promptHidden, waitForEnter } from './terminal.js';
 
 const VERSION = '1.0.0';
 const MIN_PASSWORD = 8;
 const MAX_ATTEMPTS = 3;
+const MAX_ZIP_MB = 50;
 
-const HELP = `venv-decoder ${VERSION} - turns Virtual Env text back into the original zip.
+const HELP = `venv-decoder ${VERSION} - turns a zip into Virtual Env text, and Virtual Env text back into the zip.
 
 Usage:
+  node venv-decoder.js encrypt <file.zip> --to <recipient-public.pem>
+                                               encrypt a zip into text parts to paste into the portal
   node venv-decoder.js decrypt                 decrypt the text on the clipboard (saved to Downloads)
   node venv-decoder.js decrypt <file.txt>      decrypt a .txt file (saved next to it)
   node venv-decoder.js decrypt -               read the text from stdin
@@ -31,7 +42,10 @@ Usage:
   node venv-decoder.js import-key <file.pem>   use a backed-up private key on this computer
 
 Options:
-  -o, --out <path>   where to save the zip (file or folder)
+  -o, --out <path>   where to save the zip (decrypt) or the part files (encrypt)
+  --to <file.pem>    recipient's public key (encrypt; default: your own key)
+  --part-chars <n>   characters per part (encrypt; default ${DEFAULT_PART_CHARS}, 0 = one part)
+  --no-copy          encrypt: only write the part files, do not copy parts to the clipboard
   --force            overwrite existing files / replace an existing key
   -h, --help         show this help
   -v, --version      show the version
@@ -42,13 +56,20 @@ Environment:
 `;
 
 function parseArgs(argv) {
-  const opts = { positional: [], out: null, force: false, help: false, version: false };
+  const opts = { positional: [], out: null, force: false, help: false, version: false, to: null, partChars: DEFAULT_PART_CHARS, copy: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-o' || a === '--out') {
       opts.out = argv[++i];
       if (!opts.out) throw new CliError(`${a} needs a path.`);
-    } else if (a === '--force') opts.force = true;
+    } else if (a === '--to') {
+      opts.to = argv[++i];
+      if (!opts.to) throw new CliError('--to needs the path of the recipient public key file.');
+    } else if (a === '--part-chars') {
+      opts.partChars = Number(argv[++i]);
+      if (!Number.isInteger(opts.partChars) || opts.partChars < 0) throw new CliError('--part-chars needs a whole number (0 = one part).');
+    } else if (a === '--no-copy') opts.copy = false;
+    else if (a === '--force') opts.force = true;
     else if (a === '-h' || a === '--help' || a === '/?') opts.help = true;
     else if (a === '-v' || a === '--version') opts.version = true;
     else if (a.startsWith('-') && a !== '-') throw new CliError(`Unknown option ${a}. Run node venv-decoder.js --help.`);
@@ -248,7 +269,9 @@ async function cmdDecrypt(opts) {
         : 'The input is empty.'
     );
   }
-  if (source.kind === 'clipboard') console.log(`Read ${mb(Buffer.byteLength(source.text))} from the clipboard.`);
+  if (source.kind === 'clipboard') console.log(`Read ${source.text.length.toLocaleString('en-US')} characters from the clipboard.`);
+
+  if (hasParts(source.text)) return decryptParts(opts, source);
 
   let parsed;
   try {
@@ -274,6 +297,84 @@ async function cmdDecrypt(opts) {
   console.log(`OK: ${target} (${mb(zip.length)})`);
 }
 
+async function decryptParts(opts, source) {
+  const { bytes, total } = partsTextToBytes(source.text);
+  const parsed = verifyV2(parseV2(Buffer.from(bytes)), loadTrustedKeys());
+  console.log(`Signature OK. ${total} part${total > 1 ? 's' : ''}, ${mb(parsed.encryptedSize)} encrypted.`);
+
+  if (fs.existsSync(publicPath())) assertRecipientV2(parsed, fs.readFileSync(publicPath(), 'utf8'));
+
+  const privateKey = await unlockPrivateKey(fs.readFileSync(privatePath(), 'utf8'));
+  assertRecipientV2(parsed, crypto.createPublicKey(privateKey));
+
+  const { fileName, zip } = decryptV2(parsed, privateKey);
+  const target = resolveOutput(opts, source, fileName);
+  const tmp = `${target}.part`;
+  fs.writeFileSync(tmp, zip);
+  fs.renameSync(tmp, target);
+  console.log(`OK: ${target} (${mb(zip.length)})`);
+}
+
+function loadRecipientKey(opts) {
+  if (opts.to) {
+    if (!fs.existsSync(opts.to)) throw new CliError(`Recipient key file not found: ${opts.to}`);
+    return { key: assertRecipientPublicKey(fs.readFileSync(opts.to, 'utf8')), label: opts.to };
+  }
+  if (fs.existsSync(publicPath())) {
+    return { key: assertRecipientPublicKey(fs.readFileSync(publicPath(), 'utf8')), label: 'your own key' };
+  }
+  throw new CliError('Say who it is for: --to <recipient-public.pem> (the public key the recipient sent you).');
+}
+
+async function cmdEncrypt(opts) {
+  const src = opts.positional[0];
+  if (!src) throw new CliError('Usage: node venv-decoder.js encrypt <file.zip> --to <recipient-public.pem>');
+  if (!fs.existsSync(src)) throw new CliError(`File not found: ${src}`);
+  const stat = fs.statSync(src);
+  if (stat.size > MAX_ZIP_MB * 1024 * 1024) throw new CliError(`The zip is larger than ${MAX_ZIP_MB} MB.`);
+  const zip = fs.readFileSync(src);
+  if (!isZip(zip)) throw new CliError(`${path.basename(src)} is not a zip file.`);
+
+  const recipient = loadRecipientKey(opts);
+  const fp = fingerprint(recipient.key);
+  const bytes = encryptV2({ zipBuffer: zip, fileName: path.basename(src), recipientPublicKey: recipient.key });
+  const setId = crypto.randomBytes(4).toString('hex');
+  const parts = bytesToParts(bytes, { setId, partChars: opts.partChars });
+  const totalChars = parts.reduce((n, p) => n + p.length, 0);
+
+  const outDir = path.resolve(opts.out ?? path.dirname(path.resolve(src)));
+  fs.mkdirSync(outDir, { recursive: true });
+  const base = path.basename(src).replace(/\.zip$/i, '');
+  const width = String(parts.length).length;
+  const files = parts.map((text, i) => {
+    const file = path.join(outDir, `${base}.venv-${setId}.part${String(i + 1).padStart(width, '0')}of${parts.length}.txt`);
+    fs.writeFileSync(file, text, 'utf8');
+    return file;
+  });
+
+  console.log(`Encrypted ${path.basename(src)} (${mb(zip.length)}) for ${recipient.label} (${formatFingerprint(fp.slice(0, 16))}…).`);
+  console.log(`${parts.length} part${parts.length > 1 ? 's' : ''}, ${totalChars.toLocaleString('en-US')} characters in total. Saved in ${outDir}:`);
+  for (const f of files) console.log(`  ${path.basename(f)}`);
+
+  if (!opts.copy || !process.stdin.isTTY || !process.stdout.isTTY) return;
+
+  console.log('');
+  for (let i = 0; i < parts.length; i++) {
+    if (!writeClipboard(parts[i])) {
+      console.log('Could not use the clipboard. Open the part files above and copy them instead.');
+      return;
+    }
+    const last = i === parts.length - 1;
+    const answer = await waitForEnter(
+      `Part ${i + 1}/${parts.length} copied (${parts[i].length.toLocaleString('en-US')} characters). ` +
+        `Paste it into the portal (Virtual Env > Paste text), then press Enter${last ? ' to finish' : ' for the next part'} (q to stop): `
+    );
+    if (answer === 'q') break;
+  }
+  writeClipboard(' ');
+  console.log('Done. Clipboard cleared.');
+}
+
 async function main() {
   let code = 0;
   try {
@@ -286,10 +387,11 @@ async function main() {
     else if (cmd === 'import-key') await cmdImportKey(opts);
     else if (cmd === 'help') console.log(HELP);
     else if (cmd === 'decrypt') await cmdDecrypt({ ...opts, positional: opts.positional.slice(1) });
+    else if (cmd === 'encrypt') await cmdEncrypt({ ...opts, positional: opts.positional.slice(1) });
     else await cmdDecrypt(opts);
   } catch (err) {
     code = 1;
-    if (err instanceof CliError || err instanceof VirtualEnvError) console.error(`Error: ${err.message}`);
+    if (err instanceof CliError || err instanceof VirtualEnvError || err instanceof VenvTextError) console.error(`Error: ${err.message}`);
     else console.error(`Unexpected error: ${err?.stack || err}`);
   }
   process.exit(code);

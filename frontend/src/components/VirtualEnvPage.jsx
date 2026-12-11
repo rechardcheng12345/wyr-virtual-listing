@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import ConfirmModal from './ConfirmModal';
 import VirtualEnvRecipientsModal, { formatFingerprint } from './VirtualEnvRecipientsModal';
+import VirtualEnvPastePanel from './VirtualEnvPastePanel';
 import { formatSingaporeDateTime } from '../utils/dateTime';
 
 const MB = 1024 * 1024;
@@ -23,6 +24,7 @@ export default function VirtualEnvPage({ showToast: showToastProp }) {
   const [config, setConfig] = useState({ maxMb: 50, largeCopyMb: 15, signingKeyId: null });
   const [recipients, setRecipients] = useState([]);
   const [showRecipients, setShowRecipients] = useState(false);
+  const [tab, setTab] = useState('upload');
 
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -72,13 +74,21 @@ export default function VirtualEnvPage({ showToast: showToastProp }) {
     fetchFiles();
   }, [fetchRecipients, fetchFiles]);
 
+  const tabFiles = useMemo(() => files.filter((f) => (f.source || 'upload') === tab), [files, tab]);
+
   const filteredFiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) =>
+    if (!q) return tabFiles;
+    return tabFiles.filter((f) =>
       [f.original_name, f.remark, f.recipient_name, f.uploaded_by].some((v) => (v || '').toLowerCase().includes(q))
     );
-  }, [files, search]);
+  }, [tabFiles, search]);
+
+  const switchTab = (next) => {
+    setTab(next);
+    setSelectedIds(new Set());
+    setEditing(null);
+  };
 
   const visibleIds = filteredFiles.map((f) => f.id);
   const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
@@ -246,6 +256,30 @@ export default function VirtualEnvPage({ showToast: showToastProp }) {
         </div>
       )}
 
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        {[
+          ['upload', 'Upload zip'],
+          ['paste', 'Paste text'],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            className={`btn ${tab === key ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => switchTab(key)}
+            disabled={uploading}
+          >
+            {label} ({files.filter((f) => (f.source || 'upload') === key).length})
+          </button>
+        ))}
+      </div>
+
+      {tab === 'paste' ? (
+        <VirtualEnvPastePanel
+          recipients={recipients}
+          maxMb={config.maxMb}
+          showToast={showToast}
+          onSaved={fetchFiles}
+        />
+      ) : (
       <div className="table-wrapper" style={{ padding: 20, marginBottom: 20 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
@@ -347,6 +381,15 @@ export default function VirtualEnvPage({ showToast: showToastProp }) {
           </div>
         </div>
       </div>
+      )}
+
+      {tab === 'paste' && (
+        <p className="muted-text" style={{ marginBottom: 12 }}>
+          Sender: <code>node venv-decoder.js encrypt file.zip --to recipient-public.pem</code>, then paste each part above.
+          Recipient: click <strong>Copy</strong> (or <strong>.txt</strong>) on a row, then run{' '}
+          <code>node venv-decoder.js decrypt</code> (or <code>decrypt file.txt</code>) and enter their password.
+        </p>
+      )}
 
       <div className="listing-toolbar">
         <label className="search-field">
@@ -389,7 +432,7 @@ export default function VirtualEnvPage({ showToast: showToastProp }) {
             <tbody>
               {filteredFiles.length === 0 ? (
                 <tr className="empty-row">
-                  <td colSpan={8}>{files.length === 0 ? 'No files yet.' : 'No files match your search.'}</td>
+                  <td colSpan={8}>{tabFiles.length === 0 ? (tab === 'paste' ? 'No pasted texts yet.' : 'No files yet.') : 'No files match your search.'}</td>
                 </tr>
               ) : (
                 filteredFiles.map((f) => {

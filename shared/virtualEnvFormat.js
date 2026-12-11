@@ -145,11 +145,18 @@ export function encryptToText({ zipBuffer, fileName, recipientPublicKey, signing
   const payload = Buffer.concat([lenBuf, wrappedKey, iv, tag, ciphertext]);
   const signature = crypto.sign(null, signedMessage(header, payload), signKey);
 
+  return serialize(header, payload, signature);
+}
+
+function serialize(header, payload, signature) {
   const body = Buffer.concat([payload, signature]).toString('base64');
   const lines = [];
   for (let i = 0; i < body.length; i += LINE_LEN) lines.push(body.slice(i, i + LINE_LEN));
-
   return [BEGIN_LINE, ...header.split('\n'), '', ...lines, END_LINE, ''].join('\r\n');
+}
+
+export function toText(parsed) {
+  return serialize(parsed.header, parsed.payload, parsed.signature);
 }
 
 export function parseText(text) {
@@ -276,4 +283,167 @@ export function decrypt(parsed, recipientPrivateKey) {
     throw new VirtualEnvError('HASH_MISMATCH', 'Decrypted file does not match its checksum.');
   }
   return zip;
+}
+
+const V2_MAGIC = [0x56, 0x45];
+const V2_VERSION = 2;
+const V2_PREFIX_LEN = 4 + 8;
+const V2_KEY_ID_LEN = 8;
+const V2_TRAILER_LEN = V2_KEY_ID_LEN + SIG_LEN;
+
+export function recipientPrefix(publicKey) {
+  return fingerprint(publicKey).slice(0, 16);
+}
+
+function v2Aad(bytes) {
+  return Buffer.concat([bytes.subarray(0, 3), bytes.subarray(4, V2_PREFIX_LEN)]);
+}
+
+export function encryptV2({ zipBuffer, fileName, recipientPublicKey }) {
+  const recipientKey = assertRecipientPublicKey(recipientPublicKey);
+  const name = Buffer.from(sanitizeFileName(fileName), 'utf8');
+  if (name.length > 0xffff) throw new VirtualEnvError('BAD_INPUT', 'File name is too long.');
+
+  const prefix = Buffer.alloc(V2_PREFIX_LEN);
+  prefix[0] = V2_MAGIC[0];
+  prefix[1] = V2_MAGIC[1];
+  prefix[2] = V2_VERSION;
+  prefix[3] = 0;
+  Buffer.from(recipientPrefix(recipientKey), 'hex').copy(prefix, 4);
+
+  const nameLen = Buffer.alloc(2);
+  nameLen.writeUInt16BE(name.length);
+  const sha = crypto.createHash('sha256').update(zipBuffer).digest();
+  const inner = Buffer.concat([nameLen, name, sha, zipBuffer]);
+
+  const aesKey = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(IV_LEN);
+  const cipher = crypto.createCipheriv('aes-256-gcm', aesKey, iv, { authTagLength: TAG_LEN });
+  cipher.setAAD(v2Aad(prefix));
+  const ciphertext = Buffer.concat([cipher.update(inner), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const wrappedKey = crypto.publicEncrypt(
+    { key: recipientKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
+    aesKey
+  );
+  aesKey.fill(0);
+
+  const wrappedLen = Buffer.alloc(2);
+  wrappedLen.writeUInt16BE(wrappedKey.length);
+  return Buffer.concat([prefix, wrappedLen, wrappedKey, iv, tag, ciphertext]);
+}
+
+export function parseV2(input) {
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  if (bytes.length < V2_PREFIX_LEN + 2 || bytes[0] !== V2_MAGIC[0] || bytes[1] !== V2_MAGIC[1]) {
+    throw new VirtualEnvError('DAMAGED', 'This is not Virtual Env data (or it is damaged). Copy it again.');
+  }
+  if (bytes[2] !== V2_VERSION) {
+    throw new VirtualEnvError('UNSUPPORTED', `Unsupported format version ${bytes[2]}. Update venv-decoder.`);
+  }
+  const signed = (bytes[3] & 1) === 1;
+  const end = signed ? bytes.length - V2_TRAILER_LEN : bytes.length;
+  const wrappedLen = bytes.readUInt16BE(V2_PREFIX_LEN);
+  const fixed = V2_PREFIX_LEN + 2 + wrappedLen + IV_LEN + TAG_LEN;
+  if (end < fixed) throw new VirtualEnvError('DAMAGED', 'Data is too short (damaged or incomplete). Copy it again.');
+
+  let off = V2_PREFIX_LEN + 2;
+  const wrappedKey = bytes.subarray(off, (off += wrappedLen));
+  const iv = bytes.subarray(off, (off += IV_LEN));
+  const tag = bytes.subarray(off, (off += TAG_LEN));
+  const ciphertext = bytes.subarray(off, end);
+
+  const unsigned = Buffer.from(bytes.subarray(0, end));
+  unsigned[3] = 0;
+
+  return {
+    version: V2_VERSION,
+    bytes,
+    unsigned,
+    signed,
+    recipient: bytes.subarray(4, V2_PREFIX_LEN).toString('hex'),
+    keyId: signed ? bytes.subarray(end, end + V2_KEY_ID_LEN).toString('hex') : null,
+    signature: signed ? bytes.subarray(end + V2_KEY_ID_LEN) : null,
+    wrappedKey,
+    iv,
+    tag,
+    ciphertext,
+    encryptedSize: ciphertext.length,
+  };
+}
+
+export function signV2(parsed, signingPrivateKey) {
+  const signKey = toKeyObject(signingPrivateKey, 'private');
+  const keyId = Buffer.from(signingKeyId(crypto.createPublicKey(signKey)), 'hex');
+  const signature = crypto.sign(null, Buffer.concat([parsed.unsigned, keyId]), signKey);
+  const out = Buffer.concat([parsed.unsigned, keyId, signature]);
+  out[3] = 1;
+  return out;
+}
+
+export function verifyV2(parsed, trustedSigningKeys) {
+  if (!parsed.signed) {
+    throw new VirtualEnvError(
+      'UNSIGNED',
+      'This text has not been through the Virtual Env portal yet (it is not signed). Paste it into the portal first, then copy it from there.'
+    );
+  }
+  const keys = trustedSigningKeys.map((k) => toKeyObject(k, 'public'));
+  const signer = keys.find((k) => signingKeyId(k) === parsed.keyId);
+  if (!signer) {
+    throw new VirtualEnvError(
+      'UNKNOWN_SIGNER',
+      `Signed by an unknown key (${parsed.keyId}). This text did not come from the Virtual Env app, or venv-decoder needs updating.`
+    );
+  }
+  const message = Buffer.concat([parsed.unsigned, Buffer.from(parsed.keyId, 'hex')]);
+  if (!crypto.verify(null, message, signer, parsed.signature)) {
+    throw new VirtualEnvError(
+      'BAD_SIGNATURE',
+      'Signature check failed: the text was changed or did not come from the Virtual Env app.'
+    );
+  }
+  return parsed;
+}
+
+export function assertRecipientV2(parsed, recipientPublicKey) {
+  const mine = recipientPrefix(recipientPublicKey);
+  if (mine !== parsed.recipient) {
+    throw new VirtualEnvError(
+      'WRONG_RECIPIENT',
+      `This text was made for a different recipient (${formatFingerprint(parsed.recipient)}…), not this key (${formatFingerprint(mine)}…).`
+    );
+  }
+}
+
+export function decryptV2(parsed, recipientPrivateKey) {
+  const key = toKeyObject(recipientPrivateKey, 'private');
+  let aesKey;
+  try {
+    aesKey = crypto.privateDecrypt(
+      { key, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
+      parsed.wrappedKey
+    );
+  } catch {
+    throw new VirtualEnvError('WRONG_RECIPIENT', 'Could not unlock the file with this private key.');
+  }
+  let inner;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', aesKey, parsed.iv, { authTagLength: TAG_LEN });
+    decipher.setAAD(v2Aad(parsed.unsigned));
+    decipher.setAuthTag(parsed.tag);
+    inner = Buffer.concat([decipher.update(parsed.ciphertext), decipher.final()]);
+  } catch {
+    throw new VirtualEnvError('DAMAGED', 'Text is damaged and could not be decrypted. Copy it again.');
+  } finally {
+    aesKey.fill(0);
+  }
+  const nameLen = inner.readUInt16BE(0);
+  const fileName = sanitizeFileName(inner.subarray(2, 2 + nameLen).toString('utf8'));
+  const sha = inner.subarray(2 + nameLen, 2 + nameLen + 32);
+  const zip = inner.subarray(2 + nameLen + 32);
+  if (!crypto.createHash('sha256').update(zip).digest().equals(sha)) {
+    throw new VirtualEnvError('HASH_MISMATCH', 'Decrypted file does not match its checksum.');
+  }
+  return { fileName, zip };
 }

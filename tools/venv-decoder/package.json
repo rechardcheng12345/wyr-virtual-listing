@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/cli.js",
-    "test": "node test/e2e.test.mjs",
+    "test": "node test/e2e.test.mjs && node test/parts.test.mjs",
     "build": "node scripts/build.mjs"
   },
   "engines": {

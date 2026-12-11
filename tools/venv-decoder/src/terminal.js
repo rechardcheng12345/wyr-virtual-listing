@@ -1,8 +1,14 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
 
 export class CliError extends Error {}
 
-const READ_OPTS = { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, windowsHide: true };
+const UTF8_ENV = { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
+const READ_OPTS = { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, windowsHide: true, env: UTF8_ENV };
 
 function firstWorking(attempts) {
   let lastErr;
@@ -44,12 +50,31 @@ export function readClipboard() {
   }
 }
 
+function writeClipboardWindows(text) {
+  const tmp = path.join(os.tmpdir(), `venv-clip-${crypto.randomBytes(6).toString('hex')}.txt`);
+  fs.writeFileSync(tmp, text, 'utf8');
+  try {
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Set-Clipboard -Value ([System.IO.File]::ReadAllText('${tmp.replace(/'/g, "''")}', [System.Text.Encoding]::UTF8))`,
+      ],
+      { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] }
+    );
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 export function writeClipboard(text) {
-  const opts = { input: text, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] };
+  const opts = { input: text, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env: UTF8_ENV };
   try {
     switch (process.platform) {
       case 'win32':
-        execFileSync('clip.exe', [], opts);
+        writeClipboardWindows(text);
         return true;
       case 'darwin':
         execFileSync('pbcopy', [], opts);
@@ -122,5 +147,16 @@ export function promptHidden(question) {
     stdin.setRawMode(true);
     stdin.resume();
     stdin.on('data', onData);
+  });
+}
+
+export function waitForEnter(message) {
+  if (!process.stdin.isTTY) return Promise.resolve('');
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(message, (answer) => {
+      rl.close();
+      resolve(answer.trim().toLowerCase());
+    });
   });
 }
