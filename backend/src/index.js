@@ -11,9 +11,16 @@ import authRouter from './routes/auth.js';
 import emailHistoryRouter from './routes/emailHistory.js';
 import keyIssuerRouter from './routes/keyIssuer.js';
 import cardCopyRouter from './routes/cardCopy.js';
+import virtualEnvRouter from './routes/virtualEnv.js';
+import { requireAuth } from './middleware/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
+if (!process.env.JWT_SECRET) {
+  console.error('JWT_SECRET is missing from .env; refusing to start.');
+  process.exit(1);
+}
 
 const app = express();
 const PORT = process.env.BACKEND_PORT || 3001;
@@ -40,12 +47,17 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.use('/api/auth', authRouter);
+app.use('/api', authRouter);
+app.use('/api', (req, res, next) => {
+  if (req.method === 'POST' && req.path === '/card-copy/read-requests') return next();
+  return requireAuth(req, res, next);
+});
 app.use('/api/listings', listingsRouter);
 app.use('/api/send', sendRouter);
 app.use('/api/email-history', emailHistoryRouter);
 app.use('/api/key-issuer', keyIssuerRouter);
 app.use('/api/card-copy', cardCopyRouter);
+app.use('/api/virtual-env', virtualEnvRouter);
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 

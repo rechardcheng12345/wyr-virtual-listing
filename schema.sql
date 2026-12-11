@@ -63,3 +63,33 @@ CREATE TABLE IF NOT EXISTS email_history_items (
     FOREIGN KEY (history_id) REFERENCES email_history (id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS virtual_env_recipients (
+  id           INT           NOT NULL AUTO_INCREMENT,
+  name         VARCHAR(100)  NOT NULL,
+  public_key   TEXT          NOT NULL,
+  fingerprint  CHAR(64)      NOT NULL,
+  created_by   VARCHAR(100)  NOT NULL,
+  created_date TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_virtual_env_recipients_fingerprint (fingerprint)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS virtual_env_files (
+  id                    INT           NOT NULL AUTO_INCREMENT,
+  original_name         VARCHAR(255)  NOT NULL,
+  size_bytes            BIGINT        NOT NULL,
+  sha256                CHAR(64)      NOT NULL,
+  text_s3_key           VARCHAR(512)  NOT NULL,
+  text_size_bytes       BIGINT        NOT NULL,
+  recipient_id          INT           DEFAULT NULL,
+  recipient_name        VARCHAR(100)  NOT NULL,
+  recipient_fingerprint CHAR(64)      NOT NULL,
+  key_id                VARCHAR(50)   NOT NULL,
+  remark                VARCHAR(500)  DEFAULT NULL,
+  uploaded_by           VARCHAR(100)  NOT NULL,
+  created_date          TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_virtual_env_files_created (created_date),
+  KEY idx_virtual_env_files_recipient (recipient_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

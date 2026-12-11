@@ -1,0 +1,144 @@
+Add a "Key Issuer" feature to Virtual Listing
+==============================================
+
+## Background
+
+There is a legacy Windows Forms app at:
+`/Users/rechardcheng/Documents/1_virtual_listing_product/Key Issuer`
+(C#, .NET Framework, SQL Server backend, files: Form1.cs, Util.cs, Password.cs,
+"Old Card Issuer.cs"). Its job is to generate a hardware-locked license key
+(a small `.dc` binary file) for a customer, and to keep a searchable record of
+every key that was ever issued.
+
+Port this feature into the Virtual Listing web app (Express + MySQL backend,
+React + Vite frontend) as a new page reachable from the sidebar, reusing the
+existing patterns already used by the "Email History" page (see
+`frontend/src/components/EmailHistoryPage.jsx` and
+`backend/src/routes/emailHistory.js`) rather than inventing new conventions.
+
+## Exact key-generation algorithm to replicate (from Form1.cs, button2_Click_1)
+
+Inputs: `company` (text), `invoice` (text), `hardwareId` (hex string, e.g.
+`10dc297f`), `expiryDate` (8 digits, `yyyyMMdd`, e.g. `20381111`).
+
+1. `expiryHex = "FF" + expiryDate` (a hex string, e.g. `FF20381111`).
+2. `dataHex = expiryHex + hardwareId` (plain string concatenation of the two
+   hex strings).
+3. Convert `dataHex` from a hex string into raw bytes (2 hex chars per byte,
+   in order). This is `keys` in the original code.
+4. `hash = MD5(keys)` — 16 raw bytes.
+5. The displayed/returned "Output Key" string is:
+   `expiryHex + lastFourBytesOfHashAsLowercaseHex`
+   (last 4 bytes of the 16-byte MD5 digest, each formatted as 2-digit lowercase
+   hex, concatenated in order — see `hash[hash.Length-4 .. hash.Length]`).
+6. The generated `.dc` key file content (binary) is:
+   `bytesOf(expiryHex)` followed by all 16 bytes of `hash` — i.e. the same
+   bytes as step 3's expiry portion, then the full MD5 digest. (If no expiry is
+   given, the file is just the MD5 hash of the hardware ID alone — but in our
+   version, expiry is always required, so this branch can be treated as
+   always-populated.)
+
+Reimplement this precisely in Node (e.g. with `crypto.createHash('md5')`) and
+add a unit test that pins known input/output pairs derived from the legacy
+app so the algorithm can't silently drift. Do not reuse `Math.random` or any
+other source of non-determinism — this must be a pure function of the four
+inputs.
+
+Ignore `Old Card Issuer.cs` — it's a legacy/unused variant and out of scope.
+
+## Feature requirements
+
+Add a new sidebar item "Key Issuer" (next to "Virtual Listing" and "Email
+History" in `frontend/src/App.jsx`'s `sidebar-nav`), leading to a new page,
+`KeyIssuerPage.jsx`, with two sections styled consistently with the rest of
+the app (reuse `global.css` classes — `page-heading`, `table-wrapper`,
+`btn btn-primary`, etc. — don't introduce a parallel style system):
+
+1. **Generate a key** — a small form with fields: Company, Invoice No,
+   Hardware ID, Expiry Date (yyyyMMdd, with basic format validation). A
+   "Generate" button that:
+   - calls a new backend endpoint to compute the key (server-side, so the
+     algorithm lives in one place and results are recorded reliably),
+   - shows the resulting "Output Key" string in a read-only field,
+   - offers a "Download .dc file" action that downloads the binary key file
+     built per step 6 above,
+   - records the issuance (company, invoice, hardware ID, expiry date, output
+     key, issued_by = current logged-in username, issued_at) in a new MySQL
+     table so it shows up in the history list below without a page reload.
+
+2. **Issued keys history** — a table listing past issuances (Company,
+   Invoice, Hardware ID, Expiry Date, Output Key, Issued By, Issued At), with
+   a search/filter by Company and Invoice (mirroring `button3_Click` /
+   `button4_Click` in Form1.cs), newest first. Every logged-in user can see
+   every key (the legacy app's per-user row filtering via a hardcoded
+   `"alancheng"` admin check doesn't map cleanly onto the current `users`
+   table, which has no role column — don't invent a role system for this;
+   just show all rows to all logged-in users, since the app is already
+   behind the existing login).
+
+## Data model
+
+Add to `schema.sql` (and as a runnable migration under `migrations/`, per the
+existing `migrations/2026-04-20-email-history.sql` convention):
+
+```sql
+CREATE TABLE IF NOT EXISTS issued_keys (
+  id            INT           NOT NULL AUTO_INCREMENT,
+  company       VARCHAR(255)  NOT NULL,
+  invoice       VARCHAR(100)  NOT NULL,
+  hardware_id   VARCHAR(100)  NOT NULL,
+  expiry_date   VARCHAR(8)    NOT NULL,
+  output_key    VARCHAR(64)   NOT NULL,
+  issued_by     VARCHAR(100)  DEFAULT NULL,
+  issued_at     TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_issued_keys_company (company),
+  KEY idx_issued_keys_invoice (invoice)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Adjust column sizes if needed once you see real data, but keep it this simple
+— no need to store the raw `.dc` bytes in the DB; regenerate them on demand
+from the stored inputs since the algorithm is deterministic.
+
+## Backend
+
+New file `backend/src/routes/keyIssuer.js`, mounted at `/api/key-issuer` in
+`backend/src/index.js` alongside the other routers. Endpoints:
+
+- `POST /api/key-issuer/generate` — body: `{ company, invoice, hardwareId,
+  expiryDate }`. Validates required fields and that `expiryDate` is 8 digits
+  and `hardwareId` is valid hex. Computes the key per the algorithm above,
+  inserts a row into `issued_keys` (issued_by from the authenticated
+  session/request), and returns `{ outputKey, id, issuedAt }`.
+- `GET /api/key-issuer/:id/download` — regenerates the `.dc` binary from the
+  stored row and streams it back with `Content-Disposition: attachment;
+  filename="ap.dc"` (matching the legacy app's default filename).
+- `GET /api/key-issuer?company=&invoice=` — lists rows from `issued_keys`,
+  optionally filtered by `company`/`invoice` (case-insensitive partial match,
+  like the legacy `LIKE '%...%'` search), newest first.
+
+Follow the same error-handling/response shape used in
+`backend/src/routes/emailHistory.js` and `backend/src/db/connection.js`'s
+pooled MySQL connection — don't add a new DB access pattern.
+
+## Explicitly out of scope
+
+- SQL Server / the legacy `Keys` table and its `ByUser`/admin-only rows — not
+  reproduced; see note above.
+- The separate `Password.cs` login dialog and `admin.txt` — the app already
+  has its own login (`LoginPage.jsx` + `/api/auth/login`); don't add a second
+  auth layer.
+- "Old Card Issuer" legacy flow.
+
+## Definition of done
+
+- New "Key Issuer" sidebar entry navigates to the new page.
+- Generating a key with known test inputs produces the exact same Output Key
+  string the legacy Windows app would produce (verify by hand-tracing at
+  least one example through the algorithm above).
+- The downloaded `.dc` file's bytes match what the legacy app would write.
+- Issued keys persist and appear in the history table, filterable by company
+  and invoice.
+- `npm run` scripts / existing test setup still pass; add a focused unit test
+  for the key-generation function.

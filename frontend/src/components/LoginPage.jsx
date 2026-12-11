@@ -16,8 +16,8 @@ export default function LoginPage({ onLoggedIn }) {
     setError('');
     setLoading(true);
     try {
-      const { data } = await axios.post('/api/auth/login', { username, password });
-      onLoggedIn(data.user);
+      const { data } = await axios.post('/api/l', { u: username, p: password });
+      onLoggedIn(data);
     } catch (err) {
       setError(err?.response?.data?.error ?? 'Login failed.');
     } finally {

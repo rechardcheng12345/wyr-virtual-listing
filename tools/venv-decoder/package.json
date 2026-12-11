@@ -1,0 +1,21 @@
+{
+  "name": "venv-decoder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline decoder: turns Virtual Env text back into the original zip. Ships as one file, dist/venv-decoder.js.",
+  "type": "module",
+  "bin": {
+    "venv-decoder": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node test/e2e.test.mjs",
+    "build": "node scripts/build.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

@@ -10,6 +10,7 @@ import EmailHistoryPage from './components/EmailHistoryPage';
 import KeyIssuerPage from './components/KeyIssuerPage';
 import CardCopyPage from './components/CardCopyPage';
 import CardReadRequestsPage from './components/CardReadRequestsPage';
+import VirtualEnvPage from './components/VirtualEnvPage';
 import { filterListingsByText } from './utils/filterListings';
 import './styles/global.css';
 
@@ -67,28 +68,59 @@ const IconMenu = () => (
   </svg>
 );
 
+let onUnauthorized = () => {};
+const isApi = (url = '') => url.startsWith('/api/');
+
+axios.interceptors.request.use((config) => {
+  const token = localStorage.getItem('vl_token');
+  if (token && isApi(config.url)) {
+    config.headers = config.headers ?? {};
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+axios.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err?.response?.status === 401 && isApi(err.config?.url) && err.config.url !== '/api/l') {
+      onUnauthorized();
+    }
+    return Promise.reject(err);
+  }
+);
+
 export default function App() {
   const [user, setUser] = useState(() => {
     try {
       const raw = localStorage.getItem('vl_user');
-      return raw ? JSON.parse(raw) : null;
+      return raw && localStorage.getItem('vl_token') ? JSON.parse(raw) : null;
     } catch {
       return null;
     }
   });
 
+  const logout = useCallback(() => {
+    localStorage.removeItem('vl_user');
+    localStorage.removeItem('vl_token');
+    setUser(null);
+  }, []);
+
+  onUnauthorized = logout;
+
   if (!user) {
     return (
       <LoginPage
-        onLoggedIn={(u) => {
+        onLoggedIn={({ user: u, token }) => {
           localStorage.setItem('vl_user', JSON.stringify(u));
+          localStorage.setItem('vl_token', token);
           setUser(u);
         }}
       />
     );
   }
 
-  return <MainApp user={user} onLogout={() => { localStorage.removeItem('vl_user'); setUser(null); }} />;
+  return <MainApp user={user} onLogout={logout} />;
 }
 
 function MainApp({ user, onLogout }) {
@@ -292,6 +324,14 @@ function MainApp({ user, onLogout }) {
             <span className="sidebar-icon">CR</span>
             <span className="sidebar-label">Card Read Requests</span>
           </button>
+          <button
+            className={activePage === 'virtual-env' ? 'active' : ''}
+            onClick={() => { setActivePage('virtual-env'); setSidebarCollapsed(true); }}
+            title="Virtual Env"
+          >
+            <span className="sidebar-icon">VE</span>
+            <span className="sidebar-label">Virtual Env</span>
+          </button>
         </nav>
       </aside>
 
@@ -314,6 +354,8 @@ function MainApp({ user, onLogout }) {
                 ? 'Card Copy Program'
                 : activePage === 'card-reads'
                 ? 'Card Read Requests'
+                : activePage === 'virtual-env'
+                ? 'Virtual Env'
                 : 'Mykad Key Issuer'}
             </h1>
           </div>
@@ -359,6 +401,8 @@ function MainApp({ user, onLogout }) {
           <CardCopyPage showToast={showToast} />
         ) : activePage === 'card-reads' ? (
           <CardReadRequestsPage />
+        ) : activePage === 'virtual-env' ? (
+          <VirtualEnvPage showToast={showToast} />
         ) : activePage === 'email-history' ? (
           <EmailHistoryPage />
         ) : (

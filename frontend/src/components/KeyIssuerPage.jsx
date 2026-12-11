@@ -127,10 +127,7 @@ export default function KeyIssuerPage({ user, showToast }) {
     setFormError('');
     setGenerating(true);
     try {
-      const { data } = await axios.post('/api/key-issuer/generate', {
-        ...form,
-        issuedBy: user?.username,
-      });
+      const { data } = await axios.post('/api/key-issuer/generate', form);
       setLastIssued(data);
       setKeys((prev) => [data, ...prev]);
       setForm(createInitialForm());
@@ -147,8 +144,20 @@ export default function KeyIssuerPage({ user, showToast }) {
     setLastIssued(null);
   };
 
-  const handleDownload = (id) => {
-    window.open(`/api/key-issuer/${id}/download`, '_blank');
+  const handleDownload = async (id) => {
+    try {
+      const { data } = await axios.get(`/api/key-issuer/${id}/download`, { responseType: 'blob' });
+      const url = URL.createObjectURL(data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ap.dc';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      showToast?.('Failed to download key file.', 'error');
+    }
   };
 
   const handleDelete = async () => {

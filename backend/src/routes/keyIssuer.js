@@ -23,7 +23,7 @@ router.get('/', async (req, res) => {
 
 router.post('/generate', async (req, res) => {
   try {
-    const { company, invoice, hardwareId, expiryDate, issuedBy } = req.body;
+    const { company, invoice, hardwareId, expiryDate } = req.body;
 
     if (!company?.trim() || !invoice?.trim()) {
       return res.status(400).json({ error: 'company and invoice are required' });
@@ -40,7 +40,7 @@ router.post('/generate', async (req, res) => {
     const [result] = await pool.execute(
       `INSERT INTO issued_keys (company, invoice, hardware_id, expiry_date, output_key, issued_by)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [company.trim(), invoice.trim(), hardwareId, expiryDate, outputKey, issuedBy ?? null]
+      [company.trim(), invoice.trim(), hardwareId, expiryDate, outputKey, req.user.username]
     );
 
     const [rows] = await pool.execute(

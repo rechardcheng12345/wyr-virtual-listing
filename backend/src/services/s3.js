@@ -78,3 +78,9 @@ export function keyFromUrl(url) {
   if (url.startsWith(prefix)) return decodeURI(url.slice(prefix.length));
   return null;
 }
+
+export async function getObjectStream(key) {
+  if (!bucket) throw new Error('S3_BUCKET_NAME is not configured');
+  const { Body } = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  return Body;
+}

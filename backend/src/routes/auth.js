@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import pool from '../db/connection.js';
+import { signToken } from '../middleware/auth.js';
 
 const router = Router();
 
-router.post('/login', async (req, res) => {
+router.post('/l', async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { u: username, p: password } = req.body;
     if (!username || !password) {
       return res.status(400).json({ error: 'username and password are required' });
     }
@@ -25,7 +26,8 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
-    res.json({ success: true, user: { id: user.id, username: user.username } });
+    const publicUser = { id: user.id, username: user.username };
+    res.json({ success: true, user: publicUser, token: signToken(publicUser) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
