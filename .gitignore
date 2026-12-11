@@ -22,3 +22,4 @@ frontend/claude-logs/notification.json
 frontend/claude-logs/post_tool_use.json
 frontend/claude-logs/pre_tool_use.json
 frontend/claude-logs/stop.json
+2fa-*.png

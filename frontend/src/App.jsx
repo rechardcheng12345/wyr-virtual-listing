@@ -83,7 +83,7 @@ axios.interceptors.request.use((config) => {
 axios.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err?.response?.status === 401 && isApi(err.config?.url) && err.config.url !== '/api/l') {
+    if (err?.response?.status === 401 && isApi(err.config?.url) && !['/api/l', '/api/l/otp'].includes(err.config.url)) {
       onUnauthorized();
     }
     return Promise.reject(err);
